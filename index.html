@@ -210,7 +210,7 @@ output {font-variant-numeric:tabular-nums;color:#ff9ca4}
 <aside id="settings-panel" class="glass" aria-label="参数调节" hidden>
  <div class="panel-head">参数调节<button id="btn-close" aria-label="收起设置"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
  <label class="tweak">音效音量<output id="val-vol" for="ctrl-vol">20%</output><input id="ctrl-vol" type="range" min="0" max="60" value="20"></label>
- <label class="tweak">掌心偏移<output id="val-offset" for="ctrl-offset">14%</output><input id="ctrl-offset" type="range" min="-15" max="45" value="14"></label>
+ <label class="tweak">悬浮高度<output id="val-offset" for="ctrl-offset">38%</output><input id="ctrl-offset" type="range" min="0" max="60" value="38"></label>
  <label class="tweak">甩手灵敏度<output id="val-flick" for="ctrl-flick">6</output><input id="ctrl-flick" type="range" min="1" max="10" value="6"></label>
  <label class="tweak">领域蔓延用时<output id="val-spread" for="ctrl-spread">1.9 秒</output><input id="ctrl-spread" type="range" min="1.6" max="2.2" value="1.9" step="0.1"></label>
  <label class="tweak">光晕强度<output id="val-light" for="ctrl-light">100%</output><input id="ctrl-light" type="range" min="30" max="150" value="100"></label>
@@ -545,7 +545,7 @@ function euler(yaw,pitch,roll=0) {
     const cr=Math.cos(roll), sr=Math.sin(roll);
     return basis([c*cr,c*sr,-s],[s*sp*cr-cp*sr,s*sp*sr+cp*cr,c*sp]);
 }
-const settings={volume:.2,muted:false,offset:.14,flick:1.72,duration:1.9,light:1,
+const settings={volume:.2,muted:false,offset:.38,flick:.98,swipe:1.72,duration:1.9,light:1,
                 vibration:true,debug:false,mirror:true,facing:'user'};
 const size={w:1,h:1,x:1,y:1,short:1,quality:1,pixel:1};
 const lowPower=(navigator.hardwareConcurrency||8)<=4;
@@ -898,6 +898,10 @@ function extraLayer(light,image) {
     for (const pt of gesture.points) {
         debug.beginPath();debug.arc(pt.x*w,pt.y*h,2.5,0,TAU);debug.fill();
     }
+    const [cx,cy]=gesture.center;
+    debug.strokeStyle='#9fffe2';debug.lineWidth=1.5;
+    debug.beginPath();debug.moveTo(cx*short,cy*short);debug.lineTo(gesture.x*w,gesture.y*h);debug.stroke();
+    debug.beginPath();debug.arc(cx*short,cy*short,4,0,TAU);debug.fill();
     debug.strokeStyle='#ff4556';debug.lineWidth=2;
     debug.beginPath();debug.arc(gesture.x*w,gesture.y*h,7,0,TAU);debug.stroke();
 }
@@ -978,7 +982,7 @@ function vibrate(pattern) {
 
 const states={
     idle:     ['待召唤','轻触画面召唤法阵','张开手掌召唤法阵','summon'],
-    held:     ['已召唤','拖动翻转，快速划动甩出','翻转手掌控制角度，快速甩手投出','throw'],
+    held:     ['已召唤','拖动翻转，快速划动甩出','翻掌调整角度，轻甩手腕投出','throw'],
     flying:   ['飞行中','','','pinch'],
     hovering: ['已悬停','轻触任意位置，在法阵处引爆','拇指与食指捏合，远程引爆','pinch'],
     inhale:   ['蓄力中','','',''],
@@ -1010,7 +1014,7 @@ function clearAction() {
     queued=freeMove=false;
     exposure=progress=pulseFrames=0;
     orb.alpha=orb.motion=0;
-    if (gesture) {gesture.openSince=null;gesture.pinchCount=0;gesture.samples=[];}
+    if (gesture) {gesture.openSince=null;gesture.pinchCount=0;gesture.samples=[];gesture.release=null;}
     sound.cancel();
 }
 function summon(x=.5,y=.45,fromHand=false) {
@@ -1039,6 +1043,8 @@ function safePoint(x,y,r) {
 }
 function launch(vx,vy) {
     if (state!=='held') return;
+    // 识别回调可能早于下一次 RAF，脱手点也必须使用本次识别的锚点。
+    if (!freeMove && mode==='camera' && gesture) attachHand();
     const speed=Math.hypot(vx,vy)||1;
     const dist=clamp(.22+speed*.107,.34,.64);
     const dx=vx*dist/speed,dy=vy*dist/speed;
@@ -1072,27 +1078,28 @@ function beginBurst() {
     progress=0;exposure=1;pulseFrames=0;orb.alpha=0;
     enter('spread');sound.fx('burst');vibrate([48,24,38]);
 }
+function attachHand() {
+    orb.x=gesture.x;orb.y=gesture.y;orb.r=gesture.radius;orb.pose=gesture.pose;
+}
 function trackOrb(dt) {
-    let dest, pose, radius, rate, move=0;
     if (mode==='camera' && !freeMove) {
         const lostFor=gesture?now-gesture.seen:2;
         if (lostFor>.72) {orb.alpha=0;enter('idle');return;}
-        dest=gesture;pose=dest.pose;radius=dest.radius;
-        move=clamp(dest.speed/1.82);
-        rate=24+move*36;
+        attachHand();
+        // 主体只在采样时滤波，装饰性光效单独缓动。
+        orb.motion=lerp(orb.motion,clamp(gesture.speed/1.82),follow(14,dt));
         orb.alpha=1-ease(clamp((lostFor-.32)/.40));
-    } else {
-        dest=pointer;
-        const yaw=clamp((pointer.x-.5)*3.5,-1.49,1.49);
-        const pitch=clamp((pointer.y-.5)*3.1-.12,-1.47,1.47);
-        pose=euler(yaw+.12*Math.sin(.89*now),pitch+.07*Math.sin(.73*now),-.24*yaw);
-        radius=.245;rate=26;orb.alpha=1;
-        move=contact?clamp(contact.speed/2.4):0;
+        return;
     }
+    const yaw=clamp((pointer.x-.5)*3.5,-1.49,1.49);
+    const pitch=clamp((pointer.y-.5)*3.1-.12,-1.47,1.47);
+    const pose=euler(yaw+.12*Math.sin(.89*now),pitch+.07*Math.sin(.73*now),-.24*yaw);
+    const move=contact?clamp(contact.speed/2.4):0;
+    orb.alpha=1;
     orb.motion=lerp(orb.motion,move,follow(14,dt));
-    orb.x=lerp(orb.x,dest.x,follow(rate,dt));
-    orb.y=lerp(orb.y,dest.y,follow(rate,dt));
-    orb.r=lerp(orb.r,radius,follow(12,dt));
+    orb.x=lerp(orb.x,pointer.x,follow(26,dt));
+    orb.y=lerp(orb.y,pointer.y,follow(26,dt));
+    orb.r=lerp(orb.r,.245,follow(12,dt));
     orb.pose=blendPose(orb.pose,pose,follow(19+move*10,dt));
 }
 let hero={x:.5,y:.413,r:.21};
@@ -1161,84 +1168,181 @@ function update(dt) {
     return light;
 }
 
-// 朝向使用 0/5/9/17 的正交基。2D 锚点始终来自显示图，深度优先使用米制关键点。
-function palm(landmarks,world,prev) {
+// 屏幕短边为 1，+Y 向下，+Z 朝镜头。五点质心只管平移，抬高、透视和预测均不参与测速。
+const palmIds=[0,5,9,13,17];
+const knuckleCenter=p=>mul(add(add(p[5],p[9]),add(p[13],p[17])),.25);
+function palmFrame(p) {
+    // 对四个指根拟合横轴，减小单独一个食指或小指抬起造成的滚转。
+    const across=add(mul(sub(p[5],p[17]),3),sub(p[9],p[13]));
+    const down=sub(p[0],knuckleCenter(p));
+    return basis(unit(across),unit(down));
+}
+function straightFingers(p) {
+    let count=0;
+    for (const i of [5,9,13,17]) {
+        const tip=p[i+3],pip=p[i+1];
+        const straight=dot(unit(sub(tip,pip)),unit(sub(pip,p[i])));
+        if (straight>.47 && len(sub(tip,p[0]))>1.085*len(sub(pip,p[0]))) count++;
+    }
+    return count;
+}
+function palm(landmarks,world,prev,handedness) {
     const crop=cover(video);
     const points=landmarks.map(p=>videoLmToScreen(p,crop));
     const mapped=points.map(p=>[p.x*size.x,p.y*size.y,p.z]);
-    const physical=world && world.length===21
-        ?world.map(p=>[settings.mirror?-p.x:p.x,p.y,-p.z]):mapped;
-    const across=sub(physical[5],physical[17]),down=sub(physical[0],physical[9]);
-    const sign=prev?prev.sign:(cross(across,down)[2]>=0?1:-1);
-    const axes=basis(mul(across,sign),down,prev&&prev.pose);
+    const hasWorld=world && world.length===21 && world.every(p=>Number.isFinite(p.x+p.y+p.z));
+    const physical=hasWorld?world.map(p=>[settings.mirror?-p.x:p.x,p.y,-p.z]):mapped;
+    const center=mix3(mapped[0],knuckleCenter(mapped),.8);
     const length=len(sub(mapped[9],mapped[0]));
     const span=len(sub(mapped[5],mapped[17]));
     const scale=Math.max(.035,.56*length+.44*span);
-    const knuckles=add(mul(add(mapped[5],mapped[17]),.25),mul(mapped[9],.5));
-    const center=mix3(mapped[0],knuckles,.55+settings.offset);
-    const anchor=add(center,mul(axes.z,scale*.033));
-    let extended=0;
-    for (const i of [5,9,13,17]) {
-        const tip=physical[i+3], pip=physical[i+1];
-        const straight=dot(unit(sub(tip,pip)),unit(sub(pip,physical[i])));
-        if (straight>.47 && len(sub(tip,physical[0]))>1.085*len(sub(pip,physical[0]))) extended++;
+
+    // 小目标俯拍时米制模型偶尔把腕深度压平。仅在图像深度明确且两套掌面分歧大时校正。
+    const image=palmFrame(mapped), metric=hasWorld?palmFrame(physical):image;
+    const disagreement=1-dot(image.z,metric.z);
+    const tilt=clamp((Math.abs(image.y[2])-.50)/.14);
+    const weight=hasWorld?tilt*ease(clamp(disagreement/.035)):1;
+    const frame=weight?blendPose(metric,image,weight):metric;
+    // selfieMode=false，标签沿用 MediaPipe 自拍约定。显示镜像发生在推理之后，须反转叉积的手性。
+    let sign=prev && prev.sign;
+    if (!sign) {
+        const label=handedness && handedness.label;
+        const side=label==='Right'?-1:label==='Left'?1:0;
+        sign=side*(settings.mirror?-1:1);
+        // 俯仰过大时左右手标签也可能判反。拇指和四指均向同一侧弯曲才覆盖可疑标签。
+        const tips=mul(add(add(mapped[8],mapped[12]),add(mapped[16],mapped[20])),.25);
+        const curl=dot(sub(tips,knuckleCenter(mapped)),image.z)/scale;
+        const thumb=dot(sub(mapped[4],mapped[5]),image.z)/scale;
+        if ((!side || handedness.score<.65 || !hasWorld || tilt>.65) &&
+            Math.abs(curl)>.07 && Math.abs(thumb)>.16 && curl*thumb>0) sign=Math.sign(curl);
+        // 仅在无手性、无弯曲线索的首帧给出初值。连续跟踪穿过侧视时绝不按 Z 换边。
+        if (!sign) sign=dot(frame.z,[0,-.6,1])<0?-1:1;
     }
+    const palmNormal=mul(frame.z,sign);
+    const pose={x:mul(frame.x,sign),y:frame.y,z:palmNormal};
+    const extended=straightFingers(physical);
     // 捏合必须由拇指、食指的实际间距触发，握拳或短时识别失败不算。
     const gap=sub(mapped[4],mapped[8]);
     const pinch=Math.hypot(gap[0],gap[1],gap[2]*.56)/scale;
-    const palmLength=Math.max(.0001,len(down));
+    const palmLength=Math.max(.0001,len(sub(physical[0],physical[9])));
     const physicalGap=len(sub(physical[4],physical[8]))/palmLength;
     const reach=len(sub(mix3(physical[4],physical[8],.5),physical[0]))/palmLength;
-    const open=extended>=3 && pinch>.46;
-    return {x:anchor[0]/size.x,y:anchor[1]/size.y,pose:axes,scale,
-            center,points,sign,open,pinch,physicalGap,reach,extended};
+    // 平摊时米制指节可能短暂折叠。仅四指全伸且拇食指分开时，允许图像关键点补认张掌。
+    const open=pinch>.46 && (extended>=3 || (hasWorld && tilt>.65 && physicalGap>.55 && straightFingers(mapped)===4));
+    return {center,points,sign,pose,scale,span,open,pinch,physicalGap,reach,extended};
+}
+function positionHand(g) {
+    // 与光阵顶点着色器使用相同的局部透视系数。高度归零时，阵心回到五点质心。
+    const height=settings.offset*g.scale;
+    const normal=g.pose.z, focal=.265;
+    const lift=mul(normal,height);
+    const perspective=1/(1-focal*lift[2]/g.scale);
+    // 腕深度在平摊时容易高估，用 5–17 掌宽约束阵面大小，给掌缘留出轮廓。
+    g.radius=clamp(.86*clamp(g.span,g.scale*.76,g.scale*1.15)*perspective,.107,.28);
+    // 投影圆的近端放大，椭圆中心偏离发光核。反向补偿近远两端中点的偏差，低高度逐渐退回。
+    const nz=normal[2];
+    const recenter=clamp(settings.offset/.38)*g.radius*focal*nz/(1-focal*focal*(1-nz*nz));
+    g.x=(g.filtered[0]+g.leadX+lift[0]*perspective+normal[0]*recenter)/size.x;
+    g.y=(g.filtered[1]+g.leadY+lift[1]*perspective+normal[1]*recenter-height*.20)/size.y;
+}
+function followHand(g,prev,dt) {
+    const dx=prev?g.center[0]-prev.center[0]:0, dy=prev?g.center[1]-prev.center[1]:0;
+    g.vx=dx/dt;g.vy=dy/dt;
+    g.speed=Math.hypot(g.vx,g.vy);
+    const moving=ease(clamp((g.speed-.065)/.365));
+    const rate=11+37*moving;
+    g.filtered=prev?mix3(prev.filtered,g.center,follow(rate,dt)):g.center;
+    if (prev) {
+        const turn=len(sub(g.pose.z,prev.pose.z))+len(sub(g.pose.y,prev.pose.y));
+        g.pose=blendPose(prev.pose,g.pose,follow(13+35*clamp(turn*4),dt));
+        const scaleMix=follow(12+20*moving,dt);
+        g.scale=lerp(prev.scale,g.scale,scaleMix);
+        g.span=lerp(prev.span,g.span,scaleMix);
+    }
+    // 前瞻只用于本帧投影，不反馈给下一次滤波。急停、反向和重新入镜时立即撤销。
+    const reversed=prev && g.vx*prev.vx+g.vy*prev.vy<0;
+    const lead=reversed?0:Math.min(.018*ease(clamp((g.speed-.16)/.32)),
+                                  Math.min(.022,g.scale*.12)/(g.speed||1));
+    g.leadX=g.vx*lead;g.leadY=g.vy*lead;
+    positionHand(g);
+}
+
+const FLICK_GUARD=.15, FLICK_WINDOW=.12, FLICK_DISTANCE=.058;
+function tryFlick(g,prev,dt) {
+    if (!prev || now-entered<FLICK_GUARD || g.closing || prev.closing) return;
+    const {speed,vx,vy,stamp}=g, threshold=settings.flick;
+    const step=speed*dt;
+    if (step>.46 || speed>8) return;
+    // 对比五点各自的位移与质心位移，排除原地转掌、单点抖动和错误重定位。
+    let coherent=0;
+    for (const i of palmIds) {
+        const a=prev.points[i], b=g.points[i];
+        const dx=(b.x-a.x)*size.x,dy=(b.y-a.y)*size.y;
+        if (dx*vx+dy*vy>step*speed*.12 && Math.hypot(dx-vx*dt,dy-vy*dt)<step*1.15+.006) coherent++;
+    }
+    if (coherent<4) return;
+    const accel=(speed-prev.speed)/dt;
+    const aligned=vx*prev.vx+vy*prev.vy>speed*prev.speed*.55;
+    const history=aligned?prev.samples.filter(s=>stamp-s.stamp<=FLICK_WINDOW):[];
+    history.push({stamp:prev.stamp,x:prev.center[0],y:prev.center[1]});
+    g.samples=history;
+    // 只保留最新一次有方向的加速，停止、折返、捏合或下一次空帧都会消费或清除它。
+    const onset=aligned && prev.release?prev.release.onset:stamp;
+    if (speed>=threshold*.68 && step>=.022 &&
+        (accel>=3.5 || speed>=threshold || (aligned && prev.release && stamp-onset<=FLICK_WINDOW))) {
+        g.release={vx,vy,onset:accel>=3.5 || speed>=threshold?stamp:onset};
+    }
+    if (speed<threshold*.68) return;
+    // 从最近两帧开始找，突然起甩不会被窗口前段的静止帧摊薄。
+    for (let i=history.length-1;i>=0;i--) {
+        const base=history[i],elapsed=stamp-base.stamp;
+        const dx=g.center[0]-base.x,dy=g.center[1]-base.y;
+        const distance=Math.hypot(dx,dy);
+        if (distance<FLICK_DISTANCE || distance>.62) continue;
+        if (distance/elapsed>=threshold || (speed>=threshold*.84 && accel>=8)) {
+            launch(dx/elapsed,dy/elapsed);
+            return;
+        }
+    }
+}
+function missingHand(stamp) {
+    const g=gesture;
+    if (!g || g.missing) return;
+    const release=g.release;
+    g.missing=true;g.release=null;g.samples=[];g.speed=0;g.openSince=null;g.pinchCount=0;
+    if (state==='held' && !freeMove && !g.closing && now-entered>=FLICK_GUARD && release &&
+        stamp>g.stamp && stamp-release.onset<=FLICK_WINDOW) launch(release.vx,release.vy);
 }
 function handResults(results,stamp) {
     if (mode!=='camera' || !cameraReady) return;
     const marks=results.multiHandLandmarks && results.multiHandLandmarks[0];
-    if (!marks || marks.length!==21) {
-        if (gesture) {gesture.openSince=null;gesture.pinchCount=0;gesture.speed=0;gesture.samples=[];}
-        return;
+    if (!marks || marks.length!==21 || !marks.every(p=>Number.isFinite(p.x+p.y))) {
+        missingHand(stamp);return;
     }
-    const prev=gesture && now-gesture.seen<.32 ? gesture : null;
-    const dt=prev?clamp(stamp-prev.stamp,.008,.18):.033;
-    const g=palm(marks,results.multiHandWorldLandmarks && results.multiHandWorldLandmarks[0],prev);
-    if (!Number.isFinite(g.x+g.y+g.scale) || g.scale<.045) return;
-    const inView=g.x>-.06 && g.x<1.06 && g.y>-.06 && g.y<1.06;
-    // 用时间窗而非每帧位移测速，同一手速在 15/30/60Hz 输入下阈值一致。
-    const samples=prev && stamp>prev.stamp && stamp-prev.stamp<.175?
-        prev.samples.filter(s=>stamp-s.stamp<Math.max(.145,dt+.006)):[];
-    const origin=samples[0];
-    const elapsed=origin?stamp-origin.stamp:0;
-    let vx=0,vy=0;
-    if (elapsed>.021) {
-        vx=(g.center[0]-origin.x)/elapsed;
-        vy=(g.center[1]-origin.y)/elapsed;
-    }
-    samples.push({stamp,x:g.center[0],y:g.center[1]});
-    const speed=Math.hypot(vx,vy);
-    const accel=clamp(speed/1.4);
-    const smooth=follow(13+57*accel,dt);
-    const rotSpeed=prev?len(sub(g.pose.z,prev.pose.z))+len(sub(g.pose.y,prev.pose.y)):0;
-    const pinched=g.pinch<(prev&&prev.pinched ? .40:.295) && g.physicalGap<.49 && (g.extended>0 || g.reach>.94);
+    const last=gesture && now-gesture.seen<.32?gesture:null;
+    // 15 Hz 偶尔跳过一帧时，相邻的有效样本仍可直接测速。已报告丢手的间隔不能跨越。
+    const prev=last && !last.missing && stamp>last.stamp && stamp-last.stamp<=.16?last:null;
+    const dt=prev?Math.max(.008,stamp-prev.stamp):.033;
+    const g=palm(marks,results.multiHandWorldLandmarks && results.multiHandWorldLandmarks[0],
+                 last,results.multiHandedness && results.multiHandedness[0]);
+    if (!Number.isFinite(g.scale) || g.scale<.045) {missingHand(stamp);return;}
+    const cx=g.center[0]/size.x,cy=g.center[1]/size.y;
+    const inView=cx>-.06 && cx<1.06 && cy>-.06 && cy<1.06;
+    const pinched=g.pinch<(last&&last.pinched ? .40:.295) && g.physicalGap<.49 && (g.extended>0 || g.reach>.94);
     const freshOpen=inView && g.open && !pinched;
-    const openSince=freshOpen?(prev&&prev.openSince!==null?prev.openSince:now):null;
+    const openSince=freshOpen?(last&&last.openSince!==null?last.openSince:now):null;
     const openTime=openSince===null?0:now-openSince;
-    const pinchCount=pinched?1+(prev?prev.pinchCount:0):0;
-    const radius=clamp(g.scale*1.02,.107,.28);
-    gesture={...g,
-        x:prev?lerp(prev.x,g.x,smooth):g.x,y:prev?lerp(prev.y,g.y,smooth):g.y,
-        pose:prev?blendPose(prev.pose,g.pose,follow(10+Math.min(38,rotSpeed*65),dt)):g.pose,
-        radius:prev?lerp(prev.radius,radius,follow(11,dt)):radius,
-        seen:now,stamp,samples,speed,openSince,pinchCount,pinched,
-        armed:(!pinched && g.pinch>.46) || !!(prev&&prev.armed) || (!prev && state==='hovering')};
+    const pinchCount=pinched?1+(last?last.pinchCount:0):0;
+    followHand(g,prev,dt);
+    gesture=Object.assign(g,{seen:now,stamp,samples:[],release:null,openSince,pinchCount,pinched,
+        closing:pinched || g.pinch<.44 || g.physicalGap<.40,
+        armed:(!pinched && g.pinch>.46) || !!(last&&last.armed) || (!last && state==='hovering')});
     if ((state==='idle' && openTime>.10 && now-entered>.18) ||
         (state==='domain' && openTime>1.0)) {
         summon(gesture.x,gesture.y,true);
     } else if (state==='held') {
-        if (freeMove && freshOpen) freeMove=false;
-        if (!freeMove && now-entered>.18 && (samples.length>=3 || elapsed>.069) && speed>settings.flick &&
-            speed*elapsed>.107 && speed*elapsed<.82 && !pinched) launch(vx,vy);
+        if (freeMove && freshOpen) {freeMove=false;return;}
+        if (!freeMove) tryFlick(gesture,prev,dt);
     } else if ((state==='hovering' || (state==='flying' && now-entered>.16)) &&
              gesture.armed && inView && pinchCount>=2) {
         gesture.armed=false;detonate();
@@ -1248,6 +1352,36 @@ function handResults(results,stamp) {
 // 摄像头和模型按需启动。唯一的动画循环负责送帧，切镜头不会叠加 RAF。
 const base='https://cdn.jsdelivr.net/npm/@mediapipe/hands/';
 let library=null, hands=null, pending=null, trackerErrors=0, lastSample=-1;
+// 后置竖拍时，平摊的手在长画面中可能太小。连续两次漏检才切换取景范围，
+// 命中后沿用该范围，每帧仍只推理一次。显示始终使用原始视频。
+const search={square:false,misses:0,canvas:null};
+function resetSearch() {
+    search.square=false;search.misses=0;
+}
+function trackingImage(job) {
+    const w=video.videoWidth,h=video.videoHeight;
+    if (!search.square || h<w*1.15) return video;
+    const top=Math.round((h-w)*2/3), side=Math.min(w,640);
+    const tile=search.canvas || (search.canvas=document.createElement('canvas'));
+    if (tile.width!==side || tile.height!==side) tile.width=tile.height=side;
+    tile.getContext('2d').drawImage(video,0,top,w,w,0,0,side,side);
+    job.region={top,h,w};
+    return tile;
+}
+function trackingResults(results,job) {
+    const marks=results.multiHandLandmarks && results.multiHandLandmarks[0];
+    if (marks && marks.length===21) {
+        search.misses=0;
+        if (job.region) {
+            // 方框占视频全宽，X 和以图宽归一化的 Z 不变。Y 还原后再统一做 cover 和镜像。
+            const {top,h,w}=job.region;
+            results={...results,multiHandLandmarks:[marks.map(p=>({...p,y:(top+p.y*w)/h}))]};
+        }
+    } else if (++search.misses>=2) {
+        search.square=!search.square;search.misses=0;
+    }
+    handResults(results,job.stamp);
+}
 function loadHands() {
     if (window.Hands) return Promise.resolve();
     if (!library) library=new Promise((resolve,reject)=>{
@@ -1270,7 +1404,7 @@ function releaseCamera() {
     if (camera.stream) camera.stream.getTracks().forEach(t=>t.stop());
     camera.cb=null;camera.stream=null;cameraReady=camera.loaded=false;
     video.pause();video.srcObject=null;
-    gesture=null;lastSample=-1;
+    gesture=null;lastSample=-1;resetSearch();
 }
 function switchMode(next) {
     releaseCamera(); clearAction(); closePanel();
@@ -1327,7 +1461,7 @@ async function startCamera() {
                               minDetectionConfidence:.64,minTrackingConfidence:.58});
             model.onResults(results=>{
                 if (pending && pending.id===camera.serial && hands===model)
-                    handResults(results,pending.stamp);
+                    trackingResults(results,pending);
             });
             hands=model;
         }
@@ -1360,7 +1494,7 @@ function sampleCamera() {
         pending=null;dropModel();
         if (job.id===camera.serial) degrade('手势识别响应超时');
     },18000);
-    Promise.resolve().then(()=>pending===job && hands.send({image:video})).then(()=>{
+    Promise.resolve().then(()=>pending===job && hands.send({image:trackingImage(job)})).then(()=>{
         if (pending===job) trackerErrors=0;
     }).catch(()=>{
         if (pending===job && job.id===camera.serial && ++trackerErrors>=3) {
@@ -1386,8 +1520,16 @@ function control(key,fn) {
     input.oninput();
 }
 control('vol',v=>{settings.volume=v/100;settings.muted=v===0;refreshSound();return v+'%';});
-control('offset',v=>{settings.offset=v/100;return v+'%';});
-control('flick',v=>{settings.flick=2.98-.21*v;return String(v);});
+control('offset',v=>{
+    settings.offset=v/100;
+    if (gesture) positionHand(gesture);
+    return v+'%';
+});
+control('flick',v=>{
+    settings.flick=.98+(6-v)*(v<6 ? .14:.08);
+    settings.swipe=2.98-.21*v;
+    return String(v);
+});
 control('spread',v=>{settings.duration=v;return settings.duration.toFixed(1)+' 秒';});
 control('light',v=>{settings.light=v/100;return v+'%';});
 $('ctrl-debug').onchange=e=>{settings.debug=e.target.checked;};
@@ -1447,7 +1589,7 @@ function handlePointer(e,release=false) {
     if (x!==old.x || y!==old.y) contact.moved=true;
     history.push({x,y,stamp});
     if (freeMove && contact.moved) {pointer.x=x;pointer.y=y;}
-    if (contact.speed>settings.flick && Math.hypot(dx,dy)>.102 && (history.length>2 || release)) {
+    if (contact.speed>settings.swipe && Math.hypot(dx,dy)>.102 && (history.length>2 || release)) {
         launch(vx,vy);
     }
 }
@@ -1532,7 +1674,7 @@ function animate(ts) {
     extraLayer(light,image);
 }
 window.addEventListener('resize',resize);
-video.addEventListener('resize',()=>{gesture=null;camera.dirty=true;});
+video.addEventListener('resize',()=>{gesture=null;resetSearch();camera.dirty=true;});
 document.addEventListener('visibilitychange',()=>{
     previous=0;
     if (document.hidden) {contact=null;sound.cancel();}
